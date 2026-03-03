@@ -1,5 +1,4 @@
 %% beatrix: sound detection system (jess vzn1)
-%testing github commit !
 
 %% 1 - initialise & setup
 clear serialObj;
@@ -231,24 +230,39 @@ while true
             break;
         end
 
-        % 6.8 movement towards sound
-        if (toc(lastRotateTime) > rotateCooldown)
+        % 6.8 movement towards sound if above cooldown and threshold
+        if (toc(lastRotateTime) > rotateCooldown) && (maLeft(end) > threshold || maRight(end) > threshold)
 
-            % rotate right if right mic is louder
-            if (maDiff(end) > 10)
-                writeline(serialObj, "@MOVRX 70 200");
-                writeline(serialObj, "@MOVRY 70 200");
-                writeline(serialObj, "@MOVRZ 70 200");
+            l = maLeft(end);
+            r = maRight(end);
+            ratio = (l - r) / (l + r + 1e-6); %1e-6 stops div by zero
 
-            % rotate left if left mic is louder
-            elseif  (maDiff(end) < -12)
-                writeline(serialObj, "@MOVRX -50 200");
-                writeline(serialObj, "@MOVRY -50 200");
-                writeline(serialObj, "@MOVRZ -50 200");
-            else
-                continue;
+            deadband = 0.08; %stops from small janky movements. test from 0.05-0.15
+
+            if abs(ratio) >= deadband
+
+                k = 250;   %if k is higher, will turn more. need to test this !
+                maxSteps = 120; %safety cap so they don't bump into eachother
+
+                steps = round(k * ratio); %convert to actual steps
+                steps = max(min(steps, maxSteps), -maxSteps); %keeps range valid
+
+                minSteps = 15; %stops from small janky movements
+                if abs(steps) < minSteps
+                    steps = sign(steps) * minSteps;
+                end
+
+                speed = 200;
+
+                %steps = -steps; %uncomment if it turns the wrong way !!!
+
+                %steps for xyz need to be the same so bea doesn't tilt
+                writeline(serialObj, sprintf("@MOVRALL %d %d %d %d %d %d", ...
+                    steps, steps, steps, speed, speed, speed));
+
+                lastRotateTime = tic;
             end
-            lastRotateTime = tic;
+
         end
 
         % 6.9 beat detection + feedback: 
