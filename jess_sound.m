@@ -1,5 +1,5 @@
 %% beatrix: sound detection system (jess vzn1)
-
+%testing github commit !
 
 %% 1 - initialise & setup
 clear serialObj;
