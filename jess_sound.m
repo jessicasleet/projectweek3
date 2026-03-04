@@ -40,15 +40,15 @@ figure;
 hold on;
 
 % left, right, & differential plots
-leftPlot  = plot(nan, nan, 'r-', 'LineWidth', 1.5, 'DisplayName', 'Left RMS');
-rightPlot = plot(nan, nan, 'b-', 'LineWidth', 1.5, 'DisplayName', 'Right RMS');
+leftPlot  = plot(nan, nan, 'r-', 'LineWidth', 1.5, 'DisplayName', 'Left MAV');
+rightPlot = plot(nan, nan, 'b-', 'LineWidth', 1.5, 'DisplayName', 'Right MAV');
 diffPlot  = plot(nan, nan, 'g-', 'LineWidth', 1.5, 'DisplayName', 'Differential');
 
 % plot details
 legend show;
 xlabel('Sample');
 ylabel('Amplitude');
-title('Beatrix Microphone - Left and Right RMS');
+title('Beatrix Microphone - Left and Right MAV');
 grid on;
 
 % beat detection threshold
@@ -58,9 +58,12 @@ yline(threshold, 'g--', 'Beat Threshold', 'LineWidth', 1.5, 'DisplayName', 'Beat
 %% 4 - signal processing
 
 % 4.1 sampling & display parameters
-windowSize   = 50;      % num of samples used in RMS moving average
+windowSize   = 50;      % num of samples used in MAV moving average
 bufferSize   = 500;     % samples displayed on the graph
 samplePeriod = 0.01;    % loop delay (~100Hz)
+
+gainL = 1.00;  % gain parameters
+gainR = 1.00;
 
 % 4.2 timings & cooldowns
 lastBeatTime = tic;
@@ -69,12 +72,12 @@ beatCooldown = 5;       % seconds between beat triggers
 lastRotateTime = tic;
 rotateCooldown = 3;
 
-% 4.3 rolling buffers (data storage for rms / plotting)
+% 4.3 rolling buffers (data storage for mav / plotting)
 rawLeft  = zeros(1, bufferSize);
 rawRight = zeros(1, bufferSize);
-maLeft   = zeros(1, bufferSize);   %%% THIS IS NOT MOVING AVG ! ITS RMS !
-maRight  = zeros(1, bufferSize);
-maDiff   = zeros(1, bufferSize);
+mavLeftbuf   = zeros(1, bufferSize);
+mavRightbuf  = zeros(1, bufferSize);
+mavDiffbuf   = zeros(1, bufferSize);
 
 % 4.4 high-pass filter:  y[n] = alpha * (y[n-1] + x[n] - x[n-1])
 alpha     = 0.95;  % alpha ≈ 1/filter strength
@@ -139,10 +142,10 @@ while calibIdx < calibSamples
     end
 end
 
-% 5.5 compute baseline energy: discard first 50 samples
+% 5.5 compute baseline MAV: discard first 50 samples
 settleTime = 50;
-bgLeft  = mean(calibLeft(settleTime:end).^2);
-bgRight = mean(calibRight(settleTime:end).^2);
+bgLeft  = mean(abs(calibLeft(settleTime:end)));
+bgRight = mean(abs(calibRight(settleTime:end)));
 
 fprintf("Background calibration complete.\n");
 fprintf("Background energy: Left = %.4f  Right = %.4f\n", bgLeft, bgRight);
@@ -152,42 +155,15 @@ sampleIdx = 0; % counts total samples recieved
 %% 6 - main acquisition loop
 while true
 
-    % 6.1 read & validate serial line (guardrails)
-    rawLine = readline(serialObj);
+    % 6.1 read & validate serial line
+    [newLeft, newRight, valid] = readMicSample(serialObj);
 
-    % ensure returned value is a string
-    if ~isstring(rawLine) && ~ischar(rawLine)
+    if ~valid
         continue;
     end
 
-    % skip blank/whitespace-only lines
-    if strlength(strtrim(rawLine)) == 0
-        continue;
-    end
-
-    % valid data must contain a comma separator (format: "left,right")
-    if ~contains(rawLine, ",")
-        continue;
-    end
-    data = split(strtrim(rawLine), ","); %split into left and right values
-
-    % data must have at least two fields after splitting
-    if numel(data) < 2
-        continue;
-    end
-
-    % convert string tokens to numeric values
-    newLeft  = str2double(data(1));
-    newRight = str2double(data(2));
-
-    % skip if either conversion failed
-    if isnan(newLeft) || isnan(newRight)
-        continue;
-    end
-
-    % reject implausible spikes
-    if abs(newLeft) > 500 || abs(newRight) > 500; continue; end
-
+    newLeft  = gainL * newLeft; % apply gain
+    newRight = gainR * newRight;
 
     % 6.2 high pass filter: y[n] = alpha * (y[n-1] + x[n] - x[n-1])
     filtLeft  = alpha * (filtLeft  + newLeft  - prevLeft);
@@ -204,26 +180,26 @@ while true
     rawLeft  = [rawLeft(2:end),  newLeft];
     rawRight = [rawRight(2:end), newRight];
 
-    % 6.4 wait until enough samples exist to fill the RMS window
+    % 6.4 wait until enough samples exist to fill the MAV window
     if sampleIdx >= windowSize
         
-        % 6.5 foreground RMS: current window energy - calibrated background
-        rmsLeft  = sqrt(max(0, mean(rawLeft(end-windowSize+1:end).^2)  - bgLeft));
-        rmsRight = sqrt(max(0, mean(rawRight(end-windowSize+1:end).^2) - bgRight));
-        rmsDiff = rmsLeft - rmsRight;
+        % 6.5 foreground MAV: current window energy - calibrated background
+        mavLeft  = max(0, mean(abs(rawLeft(end-windowSize+1:end)))  - bgLeft);
+        mavRight = max(0, mean(abs(rawRight(end-windowSize+1:end))) - bgRight);
+        mavDiff  = mavLeft - mavRight;
 
         % 6.6 update plotting buffers
-        maLeft  = [maLeft(2:end),  rmsLeft];
-        maRight = [maRight(2:end), rmsRight];
-        maDiff  = [maDiff(2:end),  rmsDiff];
+        mavLeftbuf  = [mavLeftbuf(2:end),  mavLeft];
+        mavRightbuf = [mavRightbuf(2:end), mavRight];
+        mavDiffbuf  = [mavDiffbuf(2:end),  mavDiff];
 
         x = (1:bufferSize) + sampleIdx - bufferSize; %scrolling x-axis
 
         % 6.7 update plot
         if isvalid(leftPlot) && isvalid(rightPlot)
-            set(leftPlot, 'XData', x, 'YData', maLeft);
-            set(rightPlot, 'XData', x, 'YData', maRight);
-            set(diffPlot, 'XData', x, 'YData', maDiff);
+            set(leftPlot, 'XData', x, 'YData', mavLeftbuf);
+            set(rightPlot, 'XData', x, 'YData', mavRightbuf);
+            set(diffPlot, 'XData', x, 'YData', mavDiffbuf);
             drawnow limitrate
         else
             fprintf("Figure closed: stopping!\n");  %stop program
@@ -231,20 +207,20 @@ while true
         end
 
         % 6.8 movement towards sound if above cooldown and threshold
-        if (toc(lastRotateTime) > rotateCooldown) && (maLeft(end) > threshold || maRight(end) > threshold)
+        if (toc(lastRotateTime) > rotateCooldown) && (mavLeftbuf(end) > threshold || mavRightbuf(end) > threshold)
 
-            l = maLeft(end);
-            r = maRight(end);
-            ratio = (l - r) / (l + r + 1e-6); %1e-6 stops div by zero
+            % smooth the diff so movement is more stable
+            diffWindow = 5; % smoothing window (test from 3–7)
+            diff = mean(mavDiffbuf(end-diffWindow+1:end));
 
-            deadband = 0.08; %stops from small janky movements. test from 0.05-0.15
+            diffDeadband = 2.0;
 
-            if abs(ratio) >= deadband
+            if abs(diff) >= diffDeadband
 
-                k = 250;   %if k is higher, will turn more. need to test this !
+                kDiff = 15;   %if k is higher, will turn more. need to test this !
                 maxSteps = 120; %safety cap so they don't bump into eachother
 
-                steps = round(k * ratio); %convert to actual steps
+                steps = round(kDiff * diff); %convert to actual steps
                 steps = max(min(steps, maxSteps), -maxSteps); %keeps range valid
 
                 minSteps = 15; %stops from small janky movements
@@ -267,7 +243,7 @@ while true
 
         % 6.9 beat detection + feedback: 
         % trigger only if above threshold
-        if (maLeft(end) > threshold || maRight(end) > threshold)
+        if (mavLeftbuf(end) > threshold || mavRightbuf(end) > threshold)
 
             % trigger only if cooldown has elapsed
             if toc(lastBeatTime) > beatCooldown
@@ -282,8 +258,49 @@ while true
                 lastBeatTime = tic;
             end
         else
-            title('Beatrix Microphone - Left and Right RMS', 'Color', 'white');
+            title('Beatrix Microphone - Left and Right MAV', 'Color', 'white');
         end
     end
     pause(samplePeriod); %slows the loop down
+end
+
+%% 7 - validation function
+function [L, R, valid] = readMicSample(serialObj)
+
+    valid = false;
+    L = 0;
+    R = 0;
+    
+    rawLine = readline(serialObj);
+    
+    if ~isstring(rawLine) && ~ischar(rawLine)
+        return;
+    end
+    
+    if strlength(strtrim(rawLine)) == 0
+        return;
+    end
+    
+    if ~contains(rawLine, ",")
+        return;
+    end
+    
+    data = split(strtrim(rawLine), ",");
+    
+    if numel(data) < 2
+        return;
+    end
+    
+    L = str2double(data(1));
+    R = str2double(data(2));
+    
+    if isnan(L) || isnan(R)
+        return;
+    end
+    
+    if abs(L) > 500 || abs(R) > 500
+        return;
+    end
+    
+    valid = true;
 end
